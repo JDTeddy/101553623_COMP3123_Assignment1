@@ -1,35 +1,39 @@
-# COMP 3123 – Assignment 1
+# COMP 3123 – Assignment 2: Employee Manager (Backend)
  
 **Student:** Jared-Ian Duldulao (101553623)
-**Course:** COMP 3123 – Full Stack Development I
+**Course:** COMP 3123 – Full Stack Development I, George Brown College
 
 ## Links
 
 - **Full project (with Docker Compose and complete commit history):** https://github.com/JDTeddy/101553623_COMP3123_assignment
-- **Frontend repo:** https://github.com/JDTeddy/101553623_comp3123_assignment2_reactjs 
+- **Frontend repo:** https://github.com/JDTeddy/101553623_comp3123_assignment2_reactjs
 
 ---
 
 ## 1. Project
 
 #### Purpose
-A secure RESTful backend for managing employees where people sign up and log in. They receive a JSON Web Token (JWT), and use it to create and manage their own employees. Every employee belongs to the user who created it, and no user can see, change or delete another user's employees.
+A secure RESTful backend for managing employees where people sign up and log in. They receive a JSON Web Token (JWT), and use it to create and manage their own employees, with an optional profile picture and search by department and position. Every employee belongs to the user who created it, and no user can see, change or delete another user's employees.
 
 #### Technologies
-- Runtime/Framework: Node.js (18+), Express 5
+- Runtime/Framework: Node.js 22, Express 5
 - DataBase: MongoDB & Mongoose
 - Authentication: JSON Web Tokens (jsonwebtoken), password hashing with bcryptjs
 - Validation: express-validator
-- Security: helmet & express-rate-limit
+- Security: helmet, express-rate-limit & cors
+- File uploads: multer (profile pictures)
 - Configuration: dotenv
 - Dev Tool: nodemon
 - Testing: Postman
+- Containers: Docker
 
 #### Project Structure
 
 ```
 101553623_COMP3123_Assignment1/
-├── server.js         
+├── server.js
+├── Dockerfile
+├── .dockerignore
 ├── package.json
 ├── package-lock.json
 ├── .env            
@@ -53,6 +57,7 @@ A secure RESTful backend for managing employees where people sign up and log in.
 │   │   ├── auth.js            
 │   │   ├── validate.js        
 │   │   ├── rateLimiters.js
+│   │   ├── upload.js
 │   │   ├── requestLogger.js
 │   │   └── errorHandler.js    
 │   ├── validators/
@@ -61,11 +66,13 @@ A secure RESTful backend for managing employees where people sign up and log in.
 │   └── utils/
 │       ├── logger.js          
 │       └── httpError.js       
+├── uploads/              (profile pictures, not committed)
 ├── logs/
 │   ├── .gitkeep
 │   └── sample.log
 └── postman/
-    └── (your exported collection)
+    ├── COMP3123_Assignment2.postman_collection.json
+    └── test-files/       (images used by the upload tests)
 ```
 
 ## 2. Installation
@@ -91,8 +98,10 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 ```
 
 #### Start MongoDB
-Use local mongodb compass or atlas connection string in MONGODB_URI.
+Use a local MongoDB (for example `mongodb://127.0.0.1:27017/comp3123_assignment2`) or an Atlas connection string in MONGODB_URI.
 The database will automatically be created the first time data is saved.
+
+To run MongoDB, the backend and the frontend together with Docker, use `docker compose up --build -d` in the full-project repo.
 
 #### Start the application
 
@@ -106,20 +115,27 @@ npm run dev # restarts automatically on file changes (nodemon)
 
 2. you can Open http://localhost:3000/health (should show "status": "ok").
 
-3. Import postman/<collection-file>.json into Postman, set the collection variable baseUrl to http://localhost:3000, and run the folders in order. Restart the server before re-running the collection so the rate-limit counters reset.
+3. Import postman/COMP3123_Assignment2.postman_collection.json into Postman and set the collection variable baseUrl to http://localhost:3000.
+
+4. In Postman Settings, set the working directory to this repo's `postman` folder, so the upload requests can find `test-files`.
+
+5. Run the folders in order. Restart the server before each full run so the rate-limit counters reset (with Docker: `docker compose restart backend`). Folder 09 triggers a 429 on purpose, so it must stay last.
 
 ## 3. Configuration
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `SERVER_PORT` | No | `3000` | Port the server listens on |
-| `MONGODB_URI` | **Yes** | – | MongoDB connection string. Must use database name `comp3123_assignment1` |
+| `MONGODB_URI` | **Yes** | – | MongoDB connection string. Use database name `comp3123_assignment2` |
 | `JWT_SECRET` | **Yes** | – | Secret used to sign JWTs. At least 32 characters |
 | `JWT_EXPIRES_IN` | No | `1h` | Token lifetime |
 | `RATE_LIMIT_WINDOW_MS` | No | `900000` | Rate-limit window in ms (15 minutes) |
 | `AUTH_RATE_LIMIT_MAX` | No | `10` | Max requests per window for each of signup and login |
 | `API_RATE_LIMIT_MAX` | No | `100` | Max requests per window for all other `/api` routes |
+| `CORS_ORIGIN` | No | `http://localhost:5173` | Frontend address allowed to call the API (comma separated, `*` is not allowed) |
 | `LOG_DIR` | No | `logs` | Folder for log files |
+| `UPLOAD_DIR` | No | `uploads` | Folder for profile pictures |
+| `MAX_UPLOAD_BYTES` | No | `2097152` | Maximum picture size (2 MB) |
 
 The server will refuse to start if mongodb_uri or the jwt_secret is missing, or if the jwt_secret is shorter than 32 characters.
 
@@ -136,6 +152,8 @@ Base paths: `/api/v1/user` and `/api/v1/emp`. All request and response bodies ar
 | 5 | GET | `/api/v1/emp/employees/{eid}` | Yes | `200` |
 | 6 | PUT | `/api/v1/emp/employees/{eid}` | Yes | `200` |
 | 7 | DELETE | `/api/v1/emp/employees?eid=xxx` | Yes | `204` (empty body) |
+| 8 | GET | `/api/v1/emp/employees/search?department=&position=` | Yes | `200` |
+| – | GET | `/uploads/<file>` | No | image |
 | – | GET | `/health` | No | `200` |
 
 #### Signup
@@ -157,8 +175,11 @@ use (username or email) + password:
 { "email": "alice@example.com", "password": "Passw0rdA1" }
 ```
 
+#### Search
+`GET /api/v1/emp/employees/search?department=IT&position=Developer` returns only the caller's employees that match. Either filter can be used alone or both together. Matching is not case sensitive and works on part of a word.
+
 #### Employees
-Create/Update body fields:
+Create/Update fields (sent as JSON, or as `multipart/form-data` when a picture is included):
 
 ```json
 {
@@ -171,6 +192,13 @@ Create/Update body fields:
   "department": "R&D"
 }
 ```
+
+#### Profile pictures
+POST and PUT `/api/v1/emp/employees` accept `multipart/form-data` with an optional file field `profile_picture`.
+- Allowed types: JPEG, PNG, WebP. A wrong type returns `400`.
+- Maximum size is 2 MB. A larger file returns `413`.
+- Files are saved with a random name, and the path (for example `/uploads/abc123.png`) is stored in `profile_picture`.
+- Replacing a picture, or deleting the employee, removes the old file.
 
 ## 5. Authentication
 
@@ -218,6 +246,12 @@ Adds standard security headers to every response and removes the `X-Powered-By` 
 #### Rate limiting
 Limits requests per IP address to slow brute-force logins and signup spam. When the limit is exceeded, the server returns `429` with `"Too many requests. Please try again later."`. Counters are in memory, so a restart resets them. Limits are set in `.env`.
 
+#### CORS
+Only the origins listed in `CORS_ORIGIN` may call the API from a browser.
+
+#### File upload restrictions
+Only JPEG, PNG and WebP, up to 2 MB, one file per request, saved with random file names.
+
 #### Input validation
 express-validator checks and sanitizes every request (required fields, types, lengths, email format, salary, dates, ObjectIds) before it reaches a controller. Invalid requests return `400` with the failing fields, and unexpected fields are discarded. `isString()` also blocks NoSQL-injection payloads like `{ "$gt": "" }`. JSON bodies are limited to 10 KB, and Mongoose schema rules add a second layer of checks.
 
@@ -257,12 +291,18 @@ GET http://localhost:3000/health (no authentication, not rate limited):
 ```json
 {
   "status": "ok",
-  "service": "comp3123-assignment1-api",
+  "service": "comp3123-assignment2-api",
   "uptimeSeconds": 42,
   "timestamp": "2026-10-18T12:00:00.000Z",
   "database": "connected"
 }
 ```
+
+## Known Limitations
+
+- Rate-limit counters are kept in memory, so they reset when the server restarts.
+- Profile pictures are saved on the server's disk. When hosted, use a persistent disk or cloud storage, or the pictures are lost on redeploy.
+- There is no refresh token. When the JWT expires, the user logs in again.
 
 ## Sample credentials for marking
  
